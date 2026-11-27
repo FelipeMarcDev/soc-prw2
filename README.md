@@ -1,23 +1,31 @@
 # SOC · Gestão de Incidentes de Segurança da Informação
 
-Projeto inspirado no sistema de chamados feito em sala, adaptado para o fluxo:
-**Alerta → Qualificação da Ameaça → Contenção Temporária → Erradicação → Pós-Morte**
+Fluxo: **Alerta → Qualificação da Ameaça → Contenção Temporária → Erradicação → Pós-Morte**
 
-Stack: NestJS + Prisma + PostgreSQL (backend) e Next.js + Tailwind (frontend).
+Stack: NestJS + Prisma + PostgreSQL (backend) · Next.js 15 (App Router) + Tailwind (frontend) · GlitchTip (observabilidade de erros).
+
+## Portas usadas (sem conflito)
+
+| Porta | Serviço                         |
+| ----- | ------------------------------- |
+| 3000  | Frontend Next.js                |
+| 8000  | API do SOC (NestJS)             |
+| 5432  | PostgreSQL do SOC               |
+| 8001  | **GlitchTip** (painel e ingestão) |
+
+O PostgreSQL e o Redis do GlitchTip **não** são publicados no host. O GlitchTip fica na 8001 porque a 8000 já é da API do SOC.
 
 ---
 
-## Como rodar
+## 1. Como rodar o SOC
 
-### 1. Suba o Postgres via Docker
-
-Na raiz do projeto (onde está o `docker-compose.yml`):
+### Banco
 
 ```bash
 docker compose up -d db
 ```
 
-### 2. Backend
+### Backend
 
 ```bash
 cd soc-server
@@ -28,19 +36,17 @@ npx prisma migrate deploy
 npm run start:dev
 ```
 
-API disponível em **http://localhost:8000**.
+> As migrations criam, além das tabelas, os **triggers de imutabilidade**: `20261113223733_immutability_logs` cria `historico_status`, `post_mortems` e `acoes_contencao` e instala o trigger que bloqueia `UPDATE`, `DELETE` e `TRUNCATE` nas duas tabelas de log. O Prisma não modela triggers: o SQL do trigger fica escrito dentro do `migration.sql`, e `migrate deploy` o aplica. Ao regenerar essa migration, o trigger precisa ser colado de novo no fim do arquivo.
 
-Na subida, o backend cria (se não existirem) 3 usuários de demonstração:
+Na subida, o backend cria 3 usuários de demonstração (não há login: o usuário vem no header `X-User-Id`):
 
-| Usuário | `X-User-Id`   | Papel          |
-| ------- | ------------- | -------------- |
-| Maria   | `maria-n1`    | Analista N1    |
-| João    | `joao-n2`     | Analista N2    |
-| Ana     | `ana-gestora` | Gestor SOC     |
+| Usuário | `X-User-Id`   | Papel       |
+| ------- | ------------- | ----------- |
+| Maria   | `maria-n1`    | Analista N1 |
+| João    | `joao-n2`     | Analista N2 |
+| Ana     | `ana-gestora` | Gestor SOC  |
 
-### 3. Frontend
-
-Em outro terminal:
+### Frontend
 
 ```bash
 cd soc-client
@@ -49,127 +55,142 @@ cp .env.local.example .env.local
 npm run dev
 ```
 
-Frontend disponível em **http://localhost:3000**.
+Frontend em **http://localhost:3000**. Sem DSN no `.env.local` o SDK de erros fica desligado e a aplicação roda normalmente.
 
 ---
 
-## Regras de negócio
+## 2. Observabilidade com GlitchTip
 
-### Máquina de estados
+O frontend usa o SDK oficial `@sentry/nextjs` (o GlitchTip é compatível com a API do Sentry) e envia os erros para uma instância local do GlitchTip.
 
-O status **nunca** é alterado por edição direta. Ele só muda por ações, e cada ação só é válida a partir de um estado:
+### 2.1 Subir o GlitchTip (WSL/Linux)
 
-| Ação        | Só vale em      | Vai para        |
-| ----------- | --------------- | --------------- |
-| `triar`     | `ALERTA`        | `QUALIFICACAO`  |
-| `conter`    | `QUALIFICACAO`  | `CONTENCAO`     |
-| `erradicar` | `CONTENCAO`     | `ERRADICACAO`   |
-| `encerrar`  | `ERRADICACAO`   | `POS_MORTEM`    |
+```bash
+cd infra/glitchtip
+docker compose up -d
+docker compose ps        # aguarde o serviço "web" ficar "healthy"
+```
 
-`POS_MORTEM` é o estado final. A tabela fica em `domain/state-machine/incident-transitions.ts` e é aplicada pela entidade `Incident.aplicar()`. O `PUT /incidents/:id` altera só campos descritivos: um `status` enviado no body é descartado.
+Serviços: PostgreSQL, Redis (Valkey, compatível com o protocolo do Redis), Web e Worker. As migrações do banco rodam automaticamente na subida do `web` (o healthcheck só fica verde depois delas). Para forçá-las manualmente (é idempotente):
 
-### Severidade (P1 a P4)
+```bash
+docker compose exec web ./manage.py migrate
+```
 
-| Prioridade | Severidade |
-| ---------- | ---------- |
-| P1         | `CRITICA`  |
-| P2         | `ALTA`     |
-| P3         | `MEDIA`    |
-| P4         | `BAIXA`    |
+Para trocar a chave secreta: `GLITCHTIP_SECRET_KEY=$(openssl rand -hex 32) docker compose up -d`.
 
-### Permissões (RBAC por ação e severidade)
+### 2.2 Criar conta, organização e projeto
 
-Papel mínimo exigido para cada ação. A hierarquia vale de cima para baixo (Gestor SOC > Analista N2 > Analista N1): um papel maior pode tudo que os menores podem.
+1. Abra **http://localhost:8001** e registre a conta de administrador.
+2. Crie uma **organização**.
+3. Crie um **projeto** com a plataforma **JavaScript / Next.js**.
+4. Copie a **DSN** (ex.: `http://CHAVE@localhost:8001/1`).
 
-| Ação        | P3 / P4       | P1 / P2       |
-| ----------- | ------------- | ------------- |
-| `triar`     | Analista N1   | Analista N1   |
-| `conter`    | Analista N2   | Analista N2   |
-| `erradicar` | Analista N2   | Analista N2   |
-| `encerrar`  | Analista N2   | **Gestor SOC**|
+### 2.3 Configurar o frontend
 
-A matriz fica em `domain/state-machine/incident-permissions.ts`. A permissão é verificada **antes** da transição de estado.
+Em `soc-client/.env.local`:
 
-> **Autenticação simulada.** Não há login: o usuário é identificado pelo header `X-User-Id`. Isso vale para a disciplina; em produção seria JWT ou sessão. Qualquer cliente pode se passar por qualquer usuário, e a autorização (RBAC) no domínio não depende de como o usuário é identificado.
+```env
+NEXT_PUBLIC_SENTRY_DSN=http://CHAVE@localhost:8001/1
+SENTRY_DSN=http://CHAVE@localhost:8001/1
+NEXT_PUBLIC_SENTRY_ENVIRONMENT=development
+NEXT_PUBLIC_APP_RELEASE=soc-client@0.1.0
+NEXT_PUBLIC_ENABLE_FAULT_INJECTION=true
+```
 
-### Códigos de resposta das ações
+Reinicie o `npm run dev` (variáveis `NEXT_PUBLIC_*` são lidas na subida). Se o Next rodar dentro de um container, troque `localhost` por `host.docker.internal` na DSN do servidor.
 
-| Código | Quando                                                        |
-| ------ | ------------------------------------------------------------- |
-| 200    | Ação executada                                                |
-| 400    | `justificativa` ausente ou vazia                              |
-| 401    | Header `X-User-Id` ausente ou usuário inexistente             |
-| 403    | Papel sem permissão para a ação naquela severidade            |
-| 404    | Incidente não encontrado                                      |
-| 422    | Transição inválida para o status atual (ex.: pular etapa)     |
+### 2.4 O que foi implementado
+
+| Arquivo | Função |
+| ------- | ------ |
+| `sentry.client.config.ts`, `sentry.server.config.ts`, `sentry.edge.config.ts` | Inicializam o SDK em cada runtime (ambiente, release e tags) |
+| `src/instrumentation.ts` | Carrega a config do servidor e exporta `onRequestError`, que captura erros de Server Components, Server Actions e route handlers |
+| `next.config.ts` | `withSentryConfig` |
+| `src/app/incidents/error.tsx` | **Error boundary da feature**: `captureException` num `useEffect`, mensagem contextualizada ao SOC e botão "Tentar novamente" (`reset()` + `router.refresh()`) |
+| `src/app/global-error.tsx` | **Error boundary raiz**: com `<html>` e `<body>`, `captureException` com nível `fatal` e estilos inline (o CSS global não carrega quando o layout raiz cai) |
+| `src/app/incidents/diagnostico/` | **Painel de testes** com gatilhos de falha |
+
+### 2.5 Painel de testes
+
+Abra **http://localhost:3000/incidents/diagnostico**:
+
+| # | Gatilho | O que acontece | Onde é tratado |
+| - | ------- | -------------- | -------------- |
+| 1 | Forçar erro no client | `throw new Error("Falha ao processar formulário no client")` na renderização | `error.tsx` + `reset()` recupera a tela |
+| 2 | Simular queda do banco / fetch com falha | Server Component lança exceção antes de renderizar | `onRequestError` (servidor) + `error.tsx` (cliente) |
+| 3 | Forçar falha na Server Action | A ação do servidor lança exceção ao gravar | `onRequestError` + `error.tsx` |
+| 4 | Quebrar o layout raiz | Erro dentro de `app/layout.tsx` (via `?crash=root`) | `global-error.tsx` |
+
+### 2.6 O que aparece no GlitchTip
+
+- **Eventos do servidor** (gatilhos 2 e 3): mensagem e tipo reais (`DatabaseConnectionError`, `TypeError: fetch failed`), stacktrace, URL, ambiente, release e tags `app=soc-client`, `runtime=server`.
+- **Eventos do navegador** (`error.tsx` / `global-error.tsx`): tags `feature`, `boundary` e `digest`, e `extra` com `pathname` e contexto do SOC.
+- Um erro de Server Component gera **dois eventos**: o do servidor (mensagem completa) e o do navegador (mensagem genérica do Next em produção). Os dois têm a mesma tag `digest` para correlação.
+
+### 2.7 Ambiente e stacktrace
+
+- `environment` vem de `NODE_ENV`: `development` com `npm run dev` e `production` com `npm run build && npm start`. Pode ser sobrescrito por `NEXT_PUBLIC_SENTRY_ENVIRONMENT`.
+- **Em desenvolvimento** o stacktrace é legível (nomes de função e linhas do código-fonte). **Em produção** ele sai minificado, porque o upload de source maps para o GlitchTip não está configurado. Para as evidências de stacktrace, use o modo desenvolvimento.
+- No modo `npm run dev` o overlay de erros do Next cobre a tela de erro: feche-o (`Esc`) para ver o `error.tsx`. Em `npm run build && npm start` ele não aparece.
+
+### 2.8 Evidências
+
+Veja `docs/evidencias/README.md` para a lista de capturas.
 
 ---
 
-## Arquitetura do backend (Clean Architecture)
+## 3. Regras de negócio do SOC
 
-```
-soc-server/src
-├── shared/
-│   ├── domain/domain.error.ts            # erros base (NotFound, Forbidden)
-│   └── infrastructure/database/          # PrismaModule / PrismaService
-└── modules/
-    ├── users/
-    │   ├── domain/                       # Usuario, Papel, porta do repositório
-    │   ├── infrastructure/               # adaptador Prisma + seed dos usuários demo
-    │   ├── presentation/                 # guard X-User-Id, decorator, GET /users
-    │   └── users.module.ts
-    └── incidents/
-        ├── domain/                       # regras de negócio (sem Nest/Prisma)
-        │   ├── entities/incident.entity.ts
-        │   ├── enums/incident.enums.ts
-        │   ├── errors/                   # not-found, invalid-transition, permissao-negada
-        │   ├── state-machine/            # transições e matriz de permissões
-        │   └── repositories/incident.repository.ts   # porta (contrato)
-        ├── application/use-cases/        # um caso de uso por operação
-        ├── infrastructure/repositories/  # adaptador Prisma da porta
-        ├── presentation/                 # controller, DTOs, filtro de exceções
-        └── incidents.module.ts           # liga porta -> adaptador (DI)
-```
+**Máquina de estados.** O status só muda por ações: `triar` (ALERTA→QUALIFICACAO), `conter` (→CONTENCAO), `erradicar` (→ERRADICACAO), `encerrar` (→POS_MORTEM). `PUT /incidents/:id` altera só campos descritivos: `status` e `severidade` enviados no body são descartados.
 
-Dependências apontam para dentro: presentation/infrastructure → application → domain.
+**Severidade e SLA.** P1=`CRITICA`, P2=`ALTA`, P3=`MEDIA`, P4=`BAIXA`. Prazo para encerrar, contado desde a abertura: P1 4h · P2 8h · P3 24h · P4 72h. O SLA é calculado na leitura (sem cron): `NO_PRAZO`, `EM_RISCO` (resta 25% ou menos, aviso ao gestor), `ESTOURADO` (escalonado ao gestor), `CUMPRIDO` ou `VIOLADO`.
+
+**Permissões (papel mínimo).** Hierarquia: Gestor > N2 > N1.
+
+| Ação | P3/P4 | P1/P2 |
+| ---- | ----- | ----- |
+| `triar` | N1 | N1 |
+| `conter`, `erradicar` | N2 | N2 |
+| `encerrar` | N2 | **Gestor** |
+| `reclassificar` | N2 | **Gestor** |
+
+**Guardas.** `erradicar` exige ao menos uma ação de contenção registrada. `encerrar` P1/P2 exige post-mortem preenchido.
+
+**Reclassificar.** Troca a severidade e recalcula o SLA, mas o relógio continua contando desde a abertura. A permissão é medida pela severidade **atual**: rebaixar P1/P2 exige gestor.
+
+**Logs imutáveis.** `acoes_contencao` e `historico_status` têm trigger no banco que bloqueia `UPDATE`, `DELETE` e `TRUNCATE`. Toda ação grava no histórico, na mesma transação, o estado anterior e o novo, o autor, a justificativa e a data. Concorrência: o `UPDATE` só ocorre se o status ainda for o lido.
+
+**Autenticação simulada.** O usuário vem do header `X-User-Id`; qualquer cliente pode se passar por qualquer usuário. Em produção seria JWT ou sessão.
+
+### Respostas das ações
+
+| Código | Quando |
+| ------ | ------ |
+| 200 | Ação executada |
+| 400 | Justificativa ausente ou só com espaços |
+| 401 | `X-User-Id` ausente ou usuário inexistente |
+| 403 | Papel sem permissão |
+| 404 | Incidente não encontrado |
+| 422 | Transição inválida ou guarda não atendida |
 
 ### Endpoints
 
-| Método | Rota                          | Ação                                               |
-| ------ | ----------------------------- | -------------------------------------------------- |
-| GET    | /incidents                    | Listar                                             |
-| GET    | /incidents/:id                | Buscar um                                          |
-| POST   | /incidents                    | Incluir                                            |
-| PUT    | /incidents/:id                | Alterar campos descritivos (não altera status)     |
-| POST   | /incidents/:id/triar          | Ação: ALERTA → QUALIFICACAO                        |
-| POST   | /incidents/:id/conter         | Ação: QUALIFICACAO → CONTENCAO                     |
-| POST   | /incidents/:id/erradicar      | Ação: CONTENCAO → ERRADICACAO                      |
-| POST   | /incidents/:id/encerrar       | Ação: ERRADICACAO → POS_MORTEM                     |
-| GET    | /users                        | Listar usuários (usado no seletor do front)        |
+| Método | Rota | Descrição |
+| ------ | ---- | --------- |
+| GET / POST | `/incidents` | Listar (com `sla`) / criar |
+| GET / PUT | `/incidents/:id` | Buscar / alterar campos descritivos |
+| POST | `/incidents/:id/triar \| conter \| erradicar \| encerrar` | Ações (exigem `X-User-Id` e `{ "justificativa": "..." }`) |
+| POST | `/incidents/:id/reclassificar` | `{ "severidade", "justificativa" }` |
+| GET / POST | `/incidents/:id/contencao` | Listar / registrar ação de contenção (N2+, etapa CONTENCAO) |
+| GET / PUT | `/incidents/:id/post-mortem` | Consultar / registrar (N2+, etapa ERRADICACAO) |
+| GET | `/incidents/:id/history` | Audit log |
+| GET | `/users` | Usuários de demonstração |
 
-As rotas de ação exigem o header `X-User-Id` e o body `{ "justificativa": "..." }`. Não existe rota para excluir incidente.
+## 4. Arquitetura do backend
 
-Exemplo:
+Clean Architecture: `domain` (entidade, máquina de estados, permissões, SLA, erros) ← `application` (casos de uso) ← `infrastructure` (Prisma) e `presentation` (controllers, DTOs). O módulo `users` guarda usuários, papéis e o guard do `X-User-Id`.
 
-```bash
-curl -X POST http://localhost:8000/incidents/<id>/triar \
-  -H "Content-Type: application/json" \
-  -H "X-User-Id: maria-n1" \
-  -d '{"justificativa":"Alerta recebido, iniciando triagem"}'
-```
+## 5. Uso de IA
 
-## Telas do frontend
-
-- `/incidents` — listar, escolher o usuário em "Atuando como", executar a ação do estado atual (com justificativa obrigatória) e editar
-- `/incidents/new` — incluir
-- `/incidents/[id]/edit` — alterar
-
-## Ainda não implementado
-
-- Gravação da justificativa e do autor (audit log em transação) e imutabilidade dos logs de contenção
-- Guarda de post-mortem obrigatório para encerrar P1/P2
-- SLA por severidade e escalonamento
-
-## Uso de IA
-
-As consultas feitas à IA, com prompt, resposta e crítica, estão em [`docs/ai-decisions.md`](docs/ai-decisions.md).
+Consultas, prompts, respostas e críticas em [`docs/ai-decisions.md`](docs/ai-decisions.md).

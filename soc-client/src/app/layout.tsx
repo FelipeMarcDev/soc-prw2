@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import { RootFaultInjector } from "@/components/RootFaultInjector";
 
 export const metadata: Metadata = {
   title: "SOC - Gestão de Incidentes",
@@ -11,7 +12,10 @@ export default function RootLayout({
 }: Readonly<{ children: React.ReactNode }>) {
   return (
     <html lang="pt-BR">
-      <body className="min-h-screen">{children}</body>
+      <body className="min-h-screen">
+        <RootFaultInjector />
+        {children}
+      </body>
     </html>
   );
 }

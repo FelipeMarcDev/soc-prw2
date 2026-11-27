@@ -1,3 +1,5 @@
+import * as Sentry from "@sentry/nextjs";
+
 const KEY = "soc.usuarioId";
 
 let atual: string | null = null;
@@ -9,6 +11,7 @@ export function getUsuarioId(): string | null {
 
 export function setUsuarioId(id: string | null) {
   atual = id;
+  Sentry.setUser(id ? { id } : null);
   try {
     if (id) localStorage.setItem(KEY, id);
     else localStorage.removeItem(KEY);
@@ -23,5 +26,6 @@ export function loadUsuarioId(): string | null {
   } catch {
     atual = null;
   }
+  if (atual) Sentry.setUser({ id: atual });
   return atual;
 }

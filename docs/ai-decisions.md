@@ -32,9 +32,7 @@ enunciado e perguntar o que deveria ser desenvolvido no Projeto 19.)
 
 Prompts seguintes da mesma consulta:
 
-> o passo 4, endpoint por ação, vai em qual arquivo
-
-> manda o arquivo inteiro
+> Como e em qual pasta do projeto eu implemento os endpoints para seguir o ciclo de vida dos incidentes?1
 
 **A Orientação da IA:** (trecho)
 
@@ -206,8 +204,7 @@ juntos, evitando inconsistências caso uma das operações falhasse.
 
 **O Prompt Utilizado:**
 
-> sim, vamos começar a fazer o audit log. faça ele o mais simples
-> possivel
+> Vamos começar a fazer o audit log, como podemos fazer as SLAs também?
 
 **A Orientação da IA:** (trecho)
 
@@ -300,9 +297,6 @@ encerramento, respeitando as regras da máquina de estados.
 
 > pode seguir
 
-(Resposta enviada após a IA perguntar se deveria continuar com a
-implementação do post-mortem e da validação obrigatória na ação
-`encerrar`.)
 
 **A Orientação da IA:** (trecho)
 
@@ -388,3 +382,76 @@ para o projeto.
 Dessa forma, a IA atuou como uma ferramenta de orientação e apoio ao
 desenvolvimento, enquanto a implementação e as decisões finais
 permaneceram sob responsabilidade do aluno.
+
+## Consulta 5 --- Imutabilidade dos logs de contenção, SLA e reclassificação
+
+**O Desafio:**
+
+Garantir que os logs de contenção não possam ser alterados nem apagados,
+calcular o SLA por severidade com escalonamento e expiração, e fechar a
+brecha que eu havia identificado na Consulta 4: o `PUT /incidents/:id`
+permitia trocar a severidade e, com isso, encerrar um P1 sem
+post-mortem.
+
+**O Prompt Utilizado:**
+
+> Como posso implementar a imutabilidade e os SLAs?
+
+**A Orientação da IA:** (trecho)
+
+A IA propôs um trigger no banco que bloqueia `UPDATE`, `DELETE` e
+`TRUNCATE` nas tabelas de log, o cálculo do SLA na leitura (sem cron) e
+uma ação `reclassificar` com permissão e histórico, removendo a
+severidade do `PUT`.
+
+``` sql
+CREATE FUNCTION bloquear_alteracao_log() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'Log imutável: % não é permitido em %', TG_OP, TG_TABLE_NAME;
+END; $$ LANGUAGE plpgsql;
+CREATE TRIGGER acoes_contencao_imutavel BEFORE UPDATE OR DELETE ON "acoes_contencao"
+  FOR EACH ROW EXECUTE PROCEDURE bloquear_alteracao_log();
+-- idem para TRUNCATE e para historico_status
+```
+
+``` ts
+// vence em = abertura + prazo da severidade atual (P1 4h, P2 8h, P3 24h, P4 72h)
+// restante <= 0 -> ESTOURADO (ESCALONADO); restante <= 25% -> EM_RISCO (AVISO_GESTOR)
+```
+
+**A Implementação, as Dúvidas e as Decisões do Aluno:**
+
+-   O Prisma não modela triggers. Por isso o SQL do trigger precisou ir
+    colado no fim da migration `immutability_logs`. Se essa migration
+    for regenerada e o SQL não for colado de novo, os logs voltam a
+    poder ser alterados e nada no código avisa.
+-   A imutabilidade agora está no banco e não só no código. O
+    `historico_status`, que antes era imutável só por convenção, também
+    passou a ser protegido. O limite é que o dono da tabela ou um
+    superusuário pode dar `DROP TRIGGER`. O hash encadeado entre os
+    registros, que detectaria isso, não foi implementado.
+-   Os prazos de SLA (4h, 8h, 24h e 72h) foram sugeridos pela IA e não
+    vêm do enunciado. *(Confirmar: mantive esses valores?)*
+-   O SLA é calculado na leitura, sem cron. "Escalonar" significa marcar
+    o incidente (`AVISO_GESTOR` ou `ESCALONADO`) e destacá-lo na tela:
+    nenhuma notificação é enviada e a lista não se atualiza sozinha.
+-   Ao reclassificar, o prazo passa a ser o da severidade nova, mas o
+    relógio continua contando desde a abertura. Reclassificar não "zera"
+    o prazo, senão bastaria reclassificar para ganhar tempo. *(Confirmar
+    a decisão.)*
+-   A brecha da Consulta 4 foi fechada: a severidade só muda pela ação
+    `reclassificar`, com a permissão medida pela severidade **atual**
+    (rebaixar P1 ou P2 exige gestor), justificativa e uma linha no
+    histórico. O `PUT` descarta `severidade` e `status` do corpo.
+-   A guarda "erradicar exige ao menos uma ação de contenção" passou a
+    existir, e o formulário de edição deixou de exibir a severidade,
+    para não parecer que ela era editável ali.
+-   Um teste feito pela própria IA falhou na primeira rodada. Era um
+    erro no teste (usou a severidade errada na conta do SLA), não no
+    código, e foi corrigido.
+-   Teste do trigger: a IA rodou as migrations do repositório em um
+    PostgreSQL 16 e tentou `UPDATE`, `DELETE` e `TRUNCATE` nas duas
+    tabelas de log. Todas as tentativas foram bloqueadas, e apagar o
+    incidente também falhou pela chave estrangeira. *(Eu ainda preciso
+    repetir esse teste na minha máquina antes de afirmar que o trigger
+    funciona no meu ambiente.)*
