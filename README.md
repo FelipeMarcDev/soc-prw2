@@ -6,11 +6,11 @@ Stack: NestJS + Prisma + PostgreSQL (backend) · Next.js 15 (App Router) + Tailw
 
 ## Portas usadas (sem conflito)
 
-| Porta | Serviço                         |
-| ----- | ------------------------------- |
-| 3000  | Frontend Next.js                |
-| 8000  | API do SOC (NestJS)             |
-| 5432  | PostgreSQL do SOC               |
+| Porta | Serviço                           |
+| ----- | --------------------------------- |
+| 3000  | Frontend Next.js                  |
+| 8000  | API do SOC (NestJS)               |
+| 5432  | PostgreSQL do SOC                 |
 | 8001  | **GlitchTip** (painel e ingestão) |
 
 O PostgreSQL e o Redis do GlitchTip **não** são publicados no host. O GlitchTip fica na 8001 porque a 8000 já é da API do SOC.
@@ -67,17 +67,34 @@ O frontend usa o SDK oficial `@sentry/nextjs` (o GlitchTip é compatível com a 
 
 ```bash
 cd infra/glitchtip
+
+# Sobe os serviços
 docker compose up -d
-docker compose ps        # aguarde o serviço "web" ficar "healthy"
+
+# Executa as migrations do banco de dados
+docker compose exec web python manage.py migrate
+
+# Verifica o estado dos serviços
+docker compose ps
 ```
 
-Serviços: PostgreSQL, Redis (Valkey, compatível com o protocolo do Redis), Web e Worker. As migrações do banco rodam automaticamente na subida do `web` (o healthcheck só fica verde depois delas). Para forçá-las manualmente (é idempotente):
+Serviços: PostgreSQL, Redis (Valkey, compatível com o protocolo do Redis), Web e Worker.
+
+O comando `migrate` aplica as migrations pendentes e cria as tabelas necessárias no banco de dados do GlitchTip. Ele pode ser executado novamente sem reaplicar migrations já concluídas.
+
+Aguarde o serviço `web` apresentar o estado `healthy` antes de acessar o painel.
+
+Para conferir as migrations aplicadas:
 
 ```bash
-docker compose exec web ./manage.py migrate
+docker compose exec web python manage.py showmigrations
 ```
 
-Para trocar a chave secreta: `GLITCHTIP_SECRET_KEY=$(openssl rand -hex 32) docker compose up -d`.
+Para trocar a chave secreta:
+
+```bash
+GLITCHTIP_SECRET_KEY=$(openssl rand -hex 32) docker compose up -d
+```
 
 ### 2.2 Criar conta, organização e projeto
 
@@ -102,25 +119,25 @@ Reinicie o `npm run dev` (variáveis `NEXT_PUBLIC_*` são lidas na subida). Se o
 
 ### 2.4 O que foi implementado
 
-| Arquivo | Função |
-| ------- | ------ |
-| `sentry.client.config.ts`, `sentry.server.config.ts`, `sentry.edge.config.ts` | Inicializam o SDK em cada runtime (ambiente, release e tags) |
-| `src/instrumentation.ts` | Carrega a config do servidor e exporta `onRequestError`, que captura erros de Server Components, Server Actions e route handlers |
-| `next.config.ts` | `withSentryConfig` |
-| `src/app/incidents/error.tsx` | **Error boundary da feature**: `captureException` num `useEffect`, mensagem contextualizada ao SOC e botão "Tentar novamente" (`reset()` + `router.refresh()`) |
-| `src/app/global-error.tsx` | **Error boundary raiz**: com `<html>` e `<body>`, `captureException` com nível `fatal` e estilos inline (o CSS global não carrega quando o layout raiz cai) |
-| `src/app/incidents/diagnostico/` | **Painel de testes** com gatilhos de falha |
+| Arquivo                                                                       | Função                                                                                                                                                         |
+| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sentry.client.config.ts`, `sentry.server.config.ts`, `sentry.edge.config.ts` | Inicializam o SDK em cada runtime (ambiente, release e tags)                                                                                                   |
+| `src/instrumentation.ts`                                                      | Carrega a config do servidor e exporta `onRequestError`, que captura erros de Server Components, Server Actions e route handlers                               |
+| `next.config.ts`                                                              | `withSentryConfig`                                                                                                                                             |
+| `src/app/incidents/error.tsx`                                                 | **Error boundary da feature**: `captureException` num `useEffect`, mensagem contextualizada ao SOC e botão "Tentar novamente" (`reset()` + `router.refresh()`) |
+| `src/app/global-error.tsx`                                                    | **Error boundary raiz**: com `<html>` e `<body>`, `captureException` com nível `fatal` e estilos inline (o CSS global não carrega quando o layout raiz cai)    |
+| `src/app/incidents/diagnostico/`                                              | **Painel de testes** com gatilhos de falha                                                                                                                     |
 
 ### 2.5 Painel de testes
 
 Abra **http://localhost:3000/incidents/diagnostico**:
 
-| # | Gatilho | O que acontece | Onde é tratado |
-| - | ------- | -------------- | -------------- |
-| 1 | Forçar erro no client | `throw new Error("Falha ao processar formulário no client")` na renderização | `error.tsx` + `reset()` recupera a tela |
-| 2 | Simular queda do banco / fetch com falha | Server Component lança exceção antes de renderizar | `onRequestError` (servidor) + `error.tsx` (cliente) |
-| 3 | Forçar falha na Server Action | A ação do servidor lança exceção ao gravar | `onRequestError` + `error.tsx` |
-| 4 | Quebrar o layout raiz | Erro dentro de `app/layout.tsx` (via `?crash=root`) | `global-error.tsx` |
+| #   | Gatilho                                  | O que acontece                                                               | Onde é tratado                                      |
+| --- | ---------------------------------------- | ---------------------------------------------------------------------------- | --------------------------------------------------- |
+| 1   | Forçar erro no client                    | `throw new Error("Falha ao processar formulário no client")` na renderização | `error.tsx` + `reset()` recupera a tela             |
+| 2   | Simular queda do banco / fetch com falha | Server Component lança exceção antes de renderizar                           | `onRequestError` (servidor) + `error.tsx` (cliente) |
+| 3   | Forçar falha na Server Action            | A ação do servidor lança exceção ao gravar                                   | `onRequestError` + `error.tsx`                      |
+| 4   | Quebrar o layout raiz                    | Erro dentro de `app/layout.tsx` (via `?crash=root`)                          | `global-error.tsx`                                  |
 
 ### 2.6 O que aparece no GlitchTip
 
@@ -148,12 +165,12 @@ Veja `docs/evidencias/README.md` para a lista de capturas.
 
 **Permissões (papel mínimo).** Hierarquia: Gestor > N2 > N1.
 
-| Ação | P3/P4 | P1/P2 |
-| ---- | ----- | ----- |
-| `triar` | N1 | N1 |
-| `conter`, `erradicar` | N2 | N2 |
-| `encerrar` | N2 | **Gestor** |
-| `reclassificar` | N2 | **Gestor** |
+| Ação                  | P3/P4 | P1/P2      |
+| --------------------- | ----- | ---------- |
+| `triar`               | N1    | N1         |
+| `conter`, `erradicar` | N2    | N2         |
+| `encerrar`            | N2    | **Gestor** |
+| `reclassificar`       | N2    | **Gestor** |
 
 **Guardas.** `erradicar` exige ao menos uma ação de contenção registrada. `encerrar` P1/P2 exige post-mortem preenchido.
 
@@ -165,27 +182,27 @@ Veja `docs/evidencias/README.md` para a lista de capturas.
 
 ### Respostas das ações
 
-| Código | Quando |
-| ------ | ------ |
-| 200 | Ação executada |
-| 400 | Justificativa ausente ou só com espaços |
-| 401 | `X-User-Id` ausente ou usuário inexistente |
-| 403 | Papel sem permissão |
-| 404 | Incidente não encontrado |
-| 422 | Transição inválida ou guarda não atendida |
+| Código | Quando                                     |
+| ------ | ------------------------------------------ |
+| 200    | Ação executada                             |
+| 400    | Justificativa ausente ou só com espaços    |
+| 401    | `X-User-Id` ausente ou usuário inexistente |
+| 403    | Papel sem permissão                        |
+| 404    | Incidente não encontrado                   |
+| 422    | Transição inválida ou guarda não atendida  |
 
 ### Endpoints
 
-| Método | Rota | Descrição |
-| ------ | ---- | --------- |
-| GET / POST | `/incidents` | Listar (com `sla`) / criar |
-| GET / PUT | `/incidents/:id` | Buscar / alterar campos descritivos |
-| POST | `/incidents/:id/triar \| conter \| erradicar \| encerrar` | Ações (exigem `X-User-Id` e `{ "justificativa": "..." }`) |
-| POST | `/incidents/:id/reclassificar` | `{ "severidade", "justificativa" }` |
-| GET / POST | `/incidents/:id/contencao` | Listar / registrar ação de contenção (N2+, etapa CONTENCAO) |
-| GET / PUT | `/incidents/:id/post-mortem` | Consultar / registrar (N2+, etapa ERRADICACAO) |
-| GET | `/incidents/:id/history` | Audit log |
-| GET | `/users` | Usuários de demonstração |
+| Método     | Rota                                                      | Descrição                                                   |
+| ---------- | --------------------------------------------------------- | ----------------------------------------------------------- |
+| GET / POST | `/incidents`                                              | Listar (com `sla`) / criar                                  |
+| GET / PUT  | `/incidents/:id`                                          | Buscar / alterar campos descritivos                         |
+| POST       | `/incidents/:id/triar \| conter \| erradicar \| encerrar` | Ações (exigem `X-User-Id` e `{ "justificativa": "..." }`)   |
+| POST       | `/incidents/:id/reclassificar`                            | `{ "severidade", "justificativa" }`                         |
+| GET / POST | `/incidents/:id/contencao`                                | Listar / registrar ação de contenção (N2+, etapa CONTENCAO) |
+| GET / PUT  | `/incidents/:id/post-mortem`                              | Consultar / registrar (N2+, etapa ERRADICACAO)              |
+| GET        | `/incidents/:id/history`                                  | Audit log                                                   |
+| GET        | `/users`                                                  | Usuários de demonstração                                    |
 
 ## 4. Arquitetura do backend
 
