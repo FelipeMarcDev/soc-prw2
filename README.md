@@ -184,7 +184,8 @@ Veja `docs/evidencias/README.md` para a lista de capturas.
 
 | Código | Quando                                     |
 | ------ | ------------------------------------------ |
-| 200    | Ação executada                             |
+| 200    | Command executado (retorna `{ "id": "..." }`) |
+| 201    | Recurso criado por Command (`POST /incidents`, `POST /incidents/:id/contencao`) — também só `{ "id": "..." }` |
 | 400    | Justificativa ausente ou só com espaços    |
 | 401    | `X-User-Id` ausente ou usuário inexistente |
 | 403    | Papel sem permissão                        |
@@ -193,20 +194,92 @@ Veja `docs/evidencias/README.md` para a lista de capturas.
 
 ### Endpoints
 
-| Método     | Rota                                                      | Descrição                                                   |
-| ---------- | --------------------------------------------------------- | ----------------------------------------------------------- |
-| GET / POST | `/incidents`                                              | Listar (com `sla`) / criar                                  |
-| GET / PUT  | `/incidents/:id`                                          | Buscar / alterar campos descritivos                         |
-| POST       | `/incidents/:id/triar \| conter \| erradicar \| encerrar` | Ações (exigem `X-User-Id` e `{ "justificativa": "..." }`)   |
-| POST       | `/incidents/:id/reclassificar`                            | `{ "severidade", "justificativa" }`                         |
-| GET / POST | `/incidents/:id/contencao`                                | Listar / registrar ação de contenção (N2+, etapa CONTENCAO) |
-| GET / PUT  | `/incidents/:id/post-mortem`                              | Consultar / registrar (N2+, etapa ERRADICACAO)              |
-| GET        | `/incidents/:id/history`                                  | Audit log                                                   |
-| GET        | `/users`                                                  | Usuários de demonstração                                    |
+| Método     | Lado    | Rota                                                      | Descrição                                                   |
+| ---------- | ------- | --------------------------------------------------------- | ----------------------------------------------------------- |
+| GET        | Query   | `/incidents`                                              | Listar resumos (`IncidentSummaryReadDto`, com `sla`)         |
+| POST       | Command | `/incidents`                                              | Criar → `{ "id" }`                                          |
+| GET        | Query   | `/incidents/:id`                                          | Buscar detalhe (`IncidentReadDto`)                           |
+| PUT        | Command | `/incidents/:id`                                          | Corrigir campos descritivos → `{ "id" }`                     |
+| POST       | Command | `/incidents/:id/triar \| conter \| erradicar \| encerrar` | Ações (exigem `X-User-Id` e `{ "justificativa": "..." }`) → `{ "id" }` |
+| POST       | Command | `/incidents/:id/reclassificar`                            | `{ "severidade", "justificativa" }` → `{ "id" }`            |
+| GET        | Query   | `/incidents/:id/contencao`                                | Listar ações de contenção                                   |
+| POST       | Command | `/incidents/:id/contencao`                                | Registrar ação de contenção (N2+, etapa CONTENCAO) → `{ "id" }` da ação |
+| GET        | Query   | `/incidents/:id/post-mortem`                              | Consultar post-mortem                                       |
+| PUT        | Command | `/incidents/:id/post-mortem`                              | Registrar (N2+, etapa ERRADICACAO) → `{ "id" }` do post-mortem |
+| GET        | Query   | `/incidents/:id/history`                                  | Audit log                                                   |
+| GET        | —       | `/users`                                                  | Usuários de demonstração                                    |
 
-## 4. Arquitetura do backend
+## 4. Arquitetura do backend — CQRS no módulo de incidentes
 
-Clean Architecture: `domain` (entidade, máquina de estados, permissões, SLA, erros) ← `application` (casos de uso) ← `infrastructure` (Prisma) e `presentation` (controllers, DTOs). O módulo `users` guarda usuários, papéis e o guard do `X-User-Id`.
+O módulo principal (`soc-server/src/modules/incidents/`) foi refatorado para **CQRS (Command Query Responsibility Segregation)** — branch `refactor/cqrs`. Antes, `application/use-cases/` misturava leitura e escrita nos mesmos casos de uso e um único `IncidentRepository` servia aos dois lados; agora escrita e leitura são segregadas física e logicamente:
+
+```
+src/modules/incidents/
+├── commands/            # Escrita: intenção de negócio + mutação
+│   ├── criar-incidente.command.ts / .handler.ts
+│   ├── corrigir-dados-incidente.command.ts / .handler.ts
+│   ├── triar|conter|erradicar|encerrar-incidente.command.ts / .handler.ts
+│   ├── reclassificar-incidente.command.ts / .handler.ts
+│   ├── registrar-contencao.command.ts / .handler.ts
+│   └── registrar-post-mortem.command.ts / .handler.ts
+├── queries/             # Leitura: parâmetros + consulta otimizada
+│   ├── get-incident-by-id.query.ts / .handler.ts
+│   ├── list-incidents-summary.query.ts / .handler.ts
+│   ├── get-incident-history.query.ts / .handler.ts
+│   ├── list-contencoes.query.ts / .handler.ts
+│   └── get-post-mortem.query.ts / .handler.ts
+├── dtos/
+│   └── incident-read.dto.ts   # Read Models (projeções p/ as telas)
+├── controllers/         # Controller fino: HTTP ↔ CQRS + DTOs de entrada
+├── domain/              # Entidade, máquina de estados, permissões, SLA, erros
+│   └── repositories/
+│       ├── incident-write.repository.ts   # Porta de escrita
+│       └── incident-read.repository.ts    # Porta de leitura
+└── infrastructure/
+    ├── repositories/prisma-incident-write.repository.ts
+    └── read-model/prisma-incident-read.repository.ts
+```
+
+**Commands (escrita).** Cada command expressa a intenção no nome (`TriarIncidenteCommand`, `EncerrarIncidenteCommand`, `ReclassificarIncidenteCommand`, … — nunca `UpdateEntityCommand`). O handler valida as invariantes na entidade de domínio (permissão, máquina de estados, guardas de contenção/post-mortem) e persiste na mesma transação. Retorno: **só o `id`** do recurso afetado (`Promise<string>`, respondido como `{ "id" }`) — nunca o objeto recém-salvo. Não existe mais o `ExecutarAcaoIncidenteUseCase` genérico que despachava a ação por string: cada transição tem seu próprio command/handler (o passo comum vive no helper interno `commands/aplicar-transicao-incidente.ts`).
+
+**Queries (leitura).** Estritamente sem efeitos colaterais: não alteram estado, não disparam eventos e não executam regras de escrita. O handler só consulta o `IncidentReadRepository`, implementado com `select` apenas das colunas da projeção, joins já resolvidos (`autorNome`) e contadores (`_count`), e devolve um **Read Model** de `dtos/incident-read.dto.ts` — campos achatados (`nivelSeveridade` P1–P4, `slaSituacao`, `slaRestanteMinutos`, `totalContencoes`, `temPostMortem`) e SLA já calculado. A entidade de domínio e a linha crua do Prisma nunca chegam à resposta. A fila usa o resumo (`IncidentSummaryReadDto`, sem `updatedAt`/`closedAt`); o detalhe usa o Read Model completo.
+
+**Repositórios separados.** `IncidentWriteRepository` (mutações + carga do agregado para validar invariantes) e `IncidentReadRepository` (projeções) são portas distintas, com adaptadores Prisma distintos. O `IncidentRepository` único e o `IncidentResponseDto.fromDomain` (que reconstruía a resposta a partir da entidade) foram removidos, junto com `application/use-cases/` e `presentation/` do módulo.
+
+**Frontend (Next.js).** `soc-client/src/lib/api/incidents.ts` consome os contratos segregados: os Commands retornam `CommandResult` (`{ id }`) e as Queries retornam os Read Models (`IncidentSummary`, `Incident`, `PostMortemRead`). Depois de um Command, a tela relê o estado por uma Query — `IncidentsPage` refaz `list()` após triar/conter/erradicar/encerrar/reclassificar, `ContencaoPanel` refaz `listarContencoes()` após registrar, e criar/editar navegam de volta à fila (que é uma Query).
+
+### Diagrama de fluxo
+
+```mermaid
+flowchart LR
+    subgraph Client["Next.js (soc-client)"]
+        UI["Tela / Componente"]
+    end
+    subgraph API["NestJS — IncidentsController"]
+        C["POST / PUT<br/>Command"]
+        Q["GET<br/>Query"]
+    end
+    subgraph Write["Lado Command (escrita)"]
+        H["*Handler<br/>ex.: EncerrarIncidenteHandler"]
+        E["Entidade Incident<br/>permissão + transição + guardas"]
+        W["IncidentWriteRepository<br/>Prisma (transação + histórico)"]
+    end
+    subgraph Read["Lado Query (leitura)"]
+        QH["*Handler<br/>ex.: GetIncidentByIdHandler"]
+        R["IncidentReadRepository<br/>Prisma select + joins + _count"]
+        D["Read Model<br/>IncidentReadDto"]
+    end
+
+    UI -- "1. Command (ex.: encerrar)" --> C --> H --> E --> W
+    H -- "2. só { id }" --> UI
+    UI -- "3. Query GET /incidents/:id" --> Q --> QH --> R --> D --> UI
+```
+
+> Fluxo de um Command: `POST /incidents/:id/encerrar` → controller monta `EncerrarIncidenteCommand` → handler carrega o agregado, a entidade valida permissão/transição/guarda (post-mortem em P1/P2) → `applyTransition` grava status + histórico na mesma transação → resposta `{ "id" }`. O frontend então dispara a Query para exibir o estado atualizado.
+>
+> Fluxo de uma Query: `GET /incidents` → controller monta `ListIncidentsSummaryQuery` → handler consulta o read model (colunas da projeção + `autorNome` + contadores, SLA calculado na leitura) → resposta `IncidentSummaryReadDto[]`, sem tocar em nenhuma regra de escrita.
+
+O módulo `users` (usuários, papéis e o guard do `X-User-Id`) não foi alterado — o escopo do refactor é o módulo principal, `incidents`.
 
 ## 5. Uso de IA
 

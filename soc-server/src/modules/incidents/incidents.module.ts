@@ -1,40 +1,61 @@
 import { Module } from '@nestjs/common';
 import { APP_FILTER } from '@nestjs/core';
 import { UsersModule } from '../users/users.module';
-import { CreateIncidentUseCase } from './application/use-cases/create-incident.use-case';
-import { ListarContencoesUseCase } from './application/use-cases/listar-contencoes.use-case';
-import { ReclassificarIncidentUseCase } from './application/use-cases/reclassificar-incident.use-case';
-import { RegistrarContencaoUseCase } from './application/use-cases/registrar-contencao.use-case';
-import { GetIncidentHistoryUseCase } from './application/use-cases/get-incident-history.use-case';
-import { GetPostMortemUseCase } from './application/use-cases/get-post-mortem.use-case';
-import { GetIncidentUseCase } from './application/use-cases/get-incident.use-case';
-import { RegistrarPostMortemUseCase } from './application/use-cases/registrar-post-mortem.use-case';
-import { ListIncidentsUseCase } from './application/use-cases/list-incidents.use-case';
-import { UpdateIncidentUseCase } from './application/use-cases/update-incident.use-case';
-import { IncidentRepository } from './domain/repositories/incident.repository';
-import { PrismaIncidentRepository } from './infrastructure/repositories/prisma-incident.repository';
-import { IncidentsController } from './presentation/controllers/incidents.controller';
-import { DomainExceptionFilter } from './presentation/filters/domain-exception.filter';
-import { ExecutarAcaoIncidenteUseCase } from './application/use-cases/executar-acao-incidente.use-case';
+import { ConterIncidenteHandler } from './commands/conter-incidente.handler';
+import { CorrigirDadosIncidenteHandler } from './commands/corrigir-dados-incidente.handler';
+import { CriarIncidenteHandler } from './commands/criar-incidente.handler';
+import { EncerrarIncidenteHandler } from './commands/encerrar-incidente.handler';
+import { ErradicarIncidenteHandler } from './commands/erradicar-incidente.handler';
+import { ReclassificarIncidenteHandler } from './commands/reclassificar-incidente.handler';
+import { RegistrarContencaoHandler } from './commands/registrar-contencao.handler';
+import { RegistrarPostMortemHandler } from './commands/registrar-post-mortem.handler';
+import { TriarIncidenteHandler } from './commands/triar-incidente.handler';
+import { IncidentsController } from './controllers/incidents.controller';
+import { DomainExceptionFilter } from './controllers/domain-exception.filter';
+import { IncidentReadRepository } from './domain/repositories/incident-read.repository';
+import { IncidentWriteRepository } from './domain/repositories/incident-write.repository';
+import { PrismaIncidentReadRepository } from './infrastructure/read-model/prisma-incident-read.repository';
+import { PrismaIncidentWriteRepository } from './infrastructure/repositories/prisma-incident-write.repository';
+import { GetIncidentByIdHandler } from './queries/get-incident-by-id.handler';
+import { GetIncidentHistoryHandler } from './queries/get-incident-history.handler';
+import { GetPostMortemHandler } from './queries/get-post-mortem.handler';
+import { ListContencoesHandler } from './queries/list-contencoes.handler';
+import { ListIncidentsSummaryHandler } from './queries/list-incidents-summary.handler';
 
+/**
+ * Módulo de incidentes em CQRS.
+ *
+ * Escrita e leitura são portas separadas: os command handlers só conhecem
+ * `IncidentWriteRepository` (mutações + carga do agregado para validar
+ * invariantes) e os query handlers só conhecem `IncidentReadRepository`
+ * (projeções otimizadas). Não há mais `application/use-cases` misturando
+ * os dois lados, nem `IncidentRepository` único.
+ */
 @Module({
   imports: [UsersModule],
   controllers: [IncidentsController],
   providers: [
-    // Inversão de dependência: o domínio conhece só a porta, o Nest injeta o adaptador.
-    { provide: IncidentRepository, useClass: PrismaIncidentRepository },
+    // Inversão de dependência: o domínio conhece só as portas, o Nest
+    // injeta os adaptadores Prisma (um para escrita, outro para leitura).
+    { provide: IncidentWriteRepository, useClass: PrismaIncidentWriteRepository },
+    { provide: IncidentReadRepository, useClass: PrismaIncidentReadRepository },
     { provide: APP_FILTER, useClass: DomainExceptionFilter },
-    CreateIncidentUseCase,
-    ListIncidentsUseCase,
-    GetIncidentUseCase,
-    GetIncidentHistoryUseCase,
-    GetPostMortemUseCase,
-    RegistrarPostMortemUseCase,
-    ListarContencoesUseCase,
-    RegistrarContencaoUseCase,
-    ReclassificarIncidentUseCase,
-    UpdateIncidentUseCase,
-    ExecutarAcaoIncidenteUseCase,
+    // Commands (escrita)
+    CriarIncidenteHandler,
+    CorrigirDadosIncidenteHandler,
+    TriarIncidenteHandler,
+    ConterIncidenteHandler,
+    ErradicarIncidenteHandler,
+    EncerrarIncidenteHandler,
+    ReclassificarIncidenteHandler,
+    RegistrarContencaoHandler,
+    RegistrarPostMortemHandler,
+    // Queries (leitura)
+    GetIncidentByIdHandler,
+    ListIncidentsSummaryHandler,
+    GetIncidentHistoryHandler,
+    ListContencoesHandler,
+    GetPostMortemHandler,
   ],
 })
 export class IncidentsModule {}

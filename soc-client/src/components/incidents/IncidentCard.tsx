@@ -7,16 +7,16 @@ import {
   ACAO_POR_STATUS,
   AcaoIncidente,
   FONTE_LABEL,
-  Incident,
+  IncidentSummary,
   SEVERIDADE_LABEL,
   Sla,
   STATUS_LABEL,
 } from "@/lib/config";
 
 interface IncidentCardProps {
-  incident: Incident;
-  onAction: (incident: Incident, acao: AcaoIncidente) => void;
-  onReclassify: (incident: Incident) => void;
+  incident: IncidentSummary;
+  onAction: (incident: IncidentSummary, acao: AcaoIncidente) => void;
+  onReclassify: (incident: IncidentSummary) => void;
 }
 
 function slaTexto(sla: Sla): { texto: string; cor: string } {
@@ -34,7 +34,7 @@ function slaTexto(sla: Sla): { texto: string; cor: string } {
   }
 }
 
-function severidadeVariant(severidade: Incident["severidade"]) {
+function severidadeVariant(severidade: IncidentSummary["severidade"]) {
   if (severidade === "CRITICA") return "destructive" as const;
   if (severidade === "ALTA") return "warning" as const;
   if (severidade === "MEDIA") return "secondary" as const;

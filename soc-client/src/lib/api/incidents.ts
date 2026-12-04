@@ -3,9 +3,12 @@ import {
   AcaoContencao,
   AcaoIncidente,
   API_URL,
+  CommandResult,
   Incident,
   IncidentInput,
+  IncidentSummary,
   PostMortemInput,
+  PostMortemRead,
   Severidade,
 } from "@/lib/config";
 
@@ -39,32 +42,46 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return response.json();
 }
 
+/**
+ * Cliente da API de incidentes, com os contratos segregados (CQRS).
+ *
+ * - Commands (POST/PUT: create, update, executarAcao, reclassificar,
+ *   adicionarContencao, salvarPostMortem) retornam só `{ id }`.
+ *   Quem chama um Command não recebe o objeto salvo: relê o estado
+ *   atualizado por uma Query (`list`/`get`) — é assim que as telas já
+ *   se comportam (`fetchIncidents()` / `carregar()` após o Command).
+ * - Queries (GET: list, get, listarContencoes, getPostMortem) retornam
+ *   Read Models moldados para a tela (`IncidentSummary`, `Incident`, ...).
+ */
 export const incidentsApi = {
-  list: () => request<Incident[]>("/incidents"),
+  // Queries (leitura)
+  list: () => request<IncidentSummary[]>("/incidents"),
   get: (id: string) => request<Incident>(`/incidents/${id}`),
+  listarContencoes: (id: string) => request<AcaoContencao[]>(`/incidents/${id}/contencao`),
+  getPostMortem: (id: string) => request<PostMortemRead>(`/incidents/${id}/post-mortem`),
+
+  // Commands (escrita) — retorno: só o id do recurso afetado
   create: (data: IncidentInput) =>
-    request<Incident>("/incidents", { method: "POST", body: JSON.stringify(data) }),
+    request<CommandResult>("/incidents", { method: "POST", body: JSON.stringify(data) }),
   update: (id: string, data: Omit<IncidentInput, "severidade">) =>
-    request<Incident>(`/incidents/${id}`, { method: "PUT", body: JSON.stringify(data) }),
+    request<CommandResult>(`/incidents/${id}`, { method: "PUT", body: JSON.stringify(data) }),
   executarAcao: (id: string, acao: AcaoIncidente, justificativa: string) =>
-    request<Incident>(`/incidents/${id}/${acao}`, {
+    request<CommandResult>(`/incidents/${id}/${acao}`, {
       method: "POST",
       body: JSON.stringify({ justificativa }),
     }),
   reclassificar: (id: string, severidade: Severidade, justificativa: string) =>
-    request<Incident>(`/incidents/${id}/reclassificar`, {
+    request<CommandResult>(`/incidents/${id}/reclassificar`, {
       method: "POST",
       body: JSON.stringify({ severidade, justificativa }),
     }),
-  listarContencoes: (id: string) => request<AcaoContencao[]>(`/incidents/${id}/contencao`),
   adicionarContencao: (id: string, descricao: string) =>
-    request<AcaoContencao>(`/incidents/${id}/contencao`, {
+    request<CommandResult>(`/incidents/${id}/contencao`, {
       method: "POST",
       body: JSON.stringify({ descricao }),
     }),
-  getPostMortem: (id: string) => request<PostMortemInput>(`/incidents/${id}/post-mortem`),
   salvarPostMortem: (id: string, data: PostMortemInput) =>
-    request<PostMortemInput>(`/incidents/${id}/post-mortem`, {
+    request<CommandResult>(`/incidents/${id}/post-mortem`, {
       method: "PUT",
       body: JSON.stringify(data),
     }),
