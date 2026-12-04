@@ -1,0 +1,86 @@
+# GlitchTip (APM compatível com Sentry) para o ambiente local do SOC.
+# Serviços: PostgreSQL, Redis (Valkey), Web e Worker.
+#
+# PORTAS (sem conflito com o resto do projeto):
+#   - GlitchTip (web)  -> http://localhost:8001   (a 8000 é da API do SOC e a 5432 do banco do SOC)
+#   - PostgreSQL e Redis do GlitchTip NÃO são publicados no host: ficam só na rede interna do compose.
+#
+# Uso:  cd infra/glitchtip && docker compose up -d
+name: soc-glitchtip
+
+x-environment: &default-environment
+  DATABASE_URL: postgres://postgres:postgres@postgres:5432/postgres
+  VALKEY_URL: redis://redis:6379
+  SECRET_KEY: ${GLITCHTIP_SECRET_KEY:-troque-esta-chave-local-por-uma-aleatoria}
+  EMAIL_URL: consolemail://            # e-mails aparecem nos logs (sem SMTP)
+  GLITCHTIP_DOMAIN: http://localhost:8001
+  DEFAULT_FROM_EMAIL: glitchtip@soc.local
+  ENABLE_USER_REGISTRATION: "True"
+  ENABLE_ORGANIZATION_CREATION: "True"
+
+services:
+  postgres:
+    image: postgres:18
+    # As tabelas particionadas do GlitchTip precisam de mais locks que o padrão do Postgres.
+    command: -c max_locks_per_transaction=512
+    environment:
+      POSTGRES_HOST_AUTH_METHOD: trust # só local: a porta não é exposta ao host
+    restart: unless-stopped
+    volumes:
+      - pg-data:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # Valkey é o fork compatível com o protocolo do Redis, adotado pela documentação do GlitchTip.
+  redis:
+    image: valkey/valkey:9
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  web:
+    image: glitchtip/glitchtip:6
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      - "8001:8000"
+    environment: *default-environment
+    restart: unless-stopped
+    volumes:
+      - uploads:/code/uploads
+    # As migrações rodam sozinhas na subida; "healthy" significa banco migrado e API no ar.
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/settings/', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+
+  worker:
+    image: glitchtip/glitchtip:6
+    depends_on:
+      web:
+        condition: service_healthy
+    environment:
+      <<: *default-environment
+      SERVER_ROLE: worker
+    restart: unless-stopped
+    volumes:
+      - uploads:/code/uploads
+
+volumes:
+  pg-data:
+  uploads:

@@ -8,17 +8,19 @@ import { ReclassificarDialog } from "@/components/ui/reclassificar-dialog";
 import { incidentsApi } from "@/lib/api/incidents";
 import { usersApi } from "@/lib/api/users";
 import { loadUsuarioId, setUsuarioId } from "@/lib/session";
-import { ACAO_POR_STATUS, AcaoIncidente, Incident, Severidade, Usuario } from "@/lib/config";
+import { ACAO_POR_STATUS, AcaoIncidente, IncidentSummary, Severidade, Usuario } from "@/lib/config";
 
 export default function IncidentsPage() {
-  const [incidents, setIncidents] = React.useState<Incident[]>([]);
+  // A fila consome o Read Model de resumo (Query ListIncidentsSummary).
+  // Após cada Command (ação/reclassificar), relê a fila pela Query.
+  const [incidents, setIncidents] = React.useState<IncidentSummary[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [error, setError] = React.useState<string | null>(null);
   const [pending, setPending] = React.useState<{
-    incident: Incident;
+    incident: IncidentSummary;
     acao: AcaoIncidente;
   } | null>(null);
-  const [reclassificando, setReclassificando] = React.useState<Incident | null>(null);
+  const [reclassificando, setReclassificando] = React.useState<IncidentSummary | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
   const [usuarios, setUsuarios] = React.useState<Usuario[]>([]);
   const [usuarioId, setUsuarioIdState] = React.useState<string>("");
